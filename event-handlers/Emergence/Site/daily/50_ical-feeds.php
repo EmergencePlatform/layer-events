@@ -36,14 +36,16 @@ try {
 
     $results = $Job->Results;
 
+    // skipped events failed validation: the job's results list them as "invalid"
     printf(
-        "[ical-feeds] job #%u %s: feeds=%u created=%u updated=%u deleted=%u errors=%u%s\n",
+        "[ical-feeds] job #%u %s: feeds=%u created=%u updated=%u deleted=%u skipped=%u errors=%u%s\n",
         $Job->ID,
         strtolower($Job->Status),
         array_sum($results['feeds']),
         $results['events']['created'],
         $results['events']['updated'],
         $results['events']['deleted'],
+        count($results['invalid']),
         count($results['errors']),
         $results['errors'] ? ' ('.preg_replace('/\s+/', ' ', implode('; ', $results['errors'])).')' : ''
     );

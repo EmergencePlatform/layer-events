@@ -58,6 +58,9 @@ class Connector extends \Emergence\Connectors\AbstractConnector implements \Emer
                 ,'skipped' => 0
             )
             ,'errors' => array()
+            // one message per event that failed validation (events.skipped
+            // only counts those before their feed's MinimumDate)
+            ,'invalid' => array()
         );
 
         // uncap execution time
@@ -68,7 +71,7 @@ class Connector extends \Emergence\Connectors\AbstractConnector implements \Emer
         foreach (Feed::getAll() AS $Feed) {
             // one broken feed must not keep the others from synchronizing
             try {
-                static::synchronizeFeed($Feed, $Job, $pretend, $now, $results['events']);
+                static::synchronizeFeed($Feed, $Job, $pretend, $now, $results['events'], $results['invalid']);
                 $results['feeds']['synchronized']++;
             } catch (\Throwable $e) {
                 // identify the feed by ID only: feed links can carry access tokens
@@ -93,7 +96,7 @@ class Connector extends \Emergence\Connectors\AbstractConnector implements \Emer
         return $success;
     }
 
-    protected static function synchronizeFeed(Feed $Feed, IJob $Job, $pretend, $now, array &$counts)
+    protected static function synchronizeFeed(Feed $Feed, IJob $Job, $pretend, $now, array &$counts, array &$invalid)
     {
         $ics = new iCal($Feed->Link);
 
@@ -103,6 +106,9 @@ class Connector extends \Emergence\Connectors\AbstractConnector implements \Emer
         if (!$ics->getCalendarInfo()) {
             throw new \RuntimeException('link did not return a complete iCalendar document');
         }
+
+        // records still in the feed but not updated because they'd be invalid
+        $keepIds = array(0);
 
         foreach ($ics->getEvents() AS $icsEvent) {
             if ($Feed->MinimumDate && $Feed->MinimumDate > $icsEvent->getStart()) {
@@ -159,20 +165,36 @@ class Connector extends \Emergence\Connectors\AbstractConnector implements \Emer
             // null when nothing changed
             $action = $logEntry ? $logEntry['action'] : null;
 
+            if (!$pretend) {
+                // one invalid event must not keep the others from synchronizing
+                try {
+                    $Event->save();
+                } catch (\RecordValidationException $e) {
+                    $error = sprintf(
+                        'feed #%u: skipped invalid event "%s" (UID %s): %s',
+                        $Feed->ID,
+                        $Event->Title,
+                        $Event->UID,
+                        json_encode($Event->validationErrors)
+                    );
+
+                    $Job->warning($error);
+                    $invalid[] = $error;
+                    $keepIds[] = (int) $Event->ID;
+                    continue;
+                }
+            }
+
             if ($action == 'create') {
                 $counts['created']++;
             } elseif ($action == 'update') {
                 $counts['updated']++;
             }
-
-            if (!$pretend) {
-                $Event->save();
-            }
         }
 
         if (!$pretend) {
             // delete events that came from this feed but weren't included this time
-            \DB::nonQuery('DELETE FROM `%s` WHERE FeedID = %u AND Imported != "%s"', array(FeedEvent::$tableName, $Feed->ID, date('Y-m-d H:i:s', $now)));
+            \DB::nonQuery('DELETE FROM `%s` WHERE FeedID = %u AND Imported != "%s" AND ID NOT IN (%s)', array(FeedEvent::$tableName, $Feed->ID, date('Y-m-d H:i:s', $now), implode(',', $keepIds)));
 
             $counts['deleted'] += \DB::affectedRows();
         }
